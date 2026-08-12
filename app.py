@@ -8,11 +8,16 @@
 
 运行方式：streamlit run app.py
 """
+import os
 import tempfile
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
+from dotenv import load_dotenv
+
+# 加载项目根目录的 .env 配置（API Key / Base URL / Model）
+load_dotenv()
 
 from src.exporter import export_to_excel
 from src.generator import generate_faq
@@ -44,16 +49,18 @@ def read_uploaded_text(uploaded) -> str:
 # ---- 侧边栏：LLM 配置 ----
 with st.sidebar:
     st.header("⚙️ LLM 配置")
+    # 默认值优先从 .env 读取，用户仍可在界面上临时修改
+    env_provider = os.getenv("FAQ_PROVIDER", "mock")
     provider = st.selectbox(
         "Provider",
         ["mock", "openai-compat"],
-        index=0,
+        index=1 if env_provider == "openai-compat" else 0,
         help="mock=离线演示；openai-compat=云API/Ollama（需填Key）",
     )
-    api_key = st.text_input("API Key", type="password", placeholder="sk-...")
-    base_url = st.text_input("Base URL", "https://api.deepseek.com/v1")
-    model = st.text_input("Model", "deepseek-chat")
-    st.caption("用 mock 模式无需任何配置即可体验完整流程")
+    api_key = st.text_input("API Key", value=os.getenv("FAQ_API_KEY", ""), type="password")
+    base_url = st.text_input("Base URL", os.getenv("FAQ_BASE_URL", "https://api.deepseek.com/v1"))
+    model = st.text_input("Model", os.getenv("FAQ_MODEL", "deepseek-chat"))
+    st.caption("Provider / API Key 可写入项目根目录 .env，启动自动读取")
 
 config = {
     "provider": provider,
@@ -62,6 +69,14 @@ config = {
     "model": model,
 }
 llm = create_client(config)
+
+# 连接测试按钮（调试学习点：先点这里，区分"代码问题"和"网络/Key问题"）
+if st.sidebar.button("🔌 测试连接"):
+    try:
+        reply = llm.generate("你是连接测试助手", "请只回复两个字：成功")
+        st.sidebar.success(f"连接成功！模型回复：{reply[:60]}")
+    except Exception as e:
+        st.sidebar.error(f"连接失败：{type(e).__name__}: {e}")
 
 # ---- ① 客户内容 ----
 st.header("① 客户内容")
