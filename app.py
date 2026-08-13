@@ -1,10 +1,7 @@
-"""机器人活动 FAQ 问答工坊 — Streamlit 主界面
+"""机器人活动 FAQ 问答工坊 — Streamlit 主界面（v1.1 深色工具型布局）
 
-四步流程：
-  ① 输入客户内容（粘贴或上传文件）
-  ② 配置机器人人设（默认灵犀X2，可改）
-  ③ 大模型生成 FAQ 初稿 → 网页表格校对
-  ④ 保存到 SQLite → 导出平台格式 Excel
+布局：顶部导航条 → 左侧 LLM 配置(基础/高级折叠) → 中央分步卡片
+      (①内容→②人设→③生成→④优化) → 右侧效果预览 → 底部状态栏
 
 运行方式：streamlit run app.py
 """
@@ -16,18 +13,49 @@ import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
 
-# 加载项目根目录的 .env 配置（API Key / Base URL / Model）
 load_dotenv()
 
 from src.exporter import export_to_excel
-from src.generator import generate_faq
-from src.llm_client import create_client
+from src.generator import generate_faq, rewrite_qa
+from src.llm_client import PROVIDER_PRESETS, create_client
 from src.persona import get_default_persona
 from src.storage import delete_faq, get_connection, insert_faqs, list_faqs
 
-# 页面基本设置
 st.set_page_config(page_title="机器人活动 FAQ 问答工坊", layout="wide")
-st.title("🤖 机器人活动 FAQ 问答工坊")
+
+# ---- 全局深色样式（sticky 导航 / 卡片 / 预览气泡 / 状态栏）----
+st.markdown("""
+<style>
+/* 顶部导航条：滚动时粘在顶部 */
+.faq-topnav {
+  position: sticky; top: 0; z-index: 1000;
+  background: #111c33; border-bottom: 1px solid #1e293b;
+  padding: 10px 18px; margin-bottom: 14px; border-radius: 12px;
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+}
+.faq-topnav .brand { font-weight: 700; font-size: 17px; color: #f8fafc; }
+.faq-topnav .ver { font-size: 11px; color: #64748b; border: 1px solid #334155; border-radius: 4px; padding: 0 6px; }
+.faq-topnav .nav-item { color: #94a3b8; font-size: 13px; }
+.faq-topnav .nav-item.active { color: #38bdf8; border-bottom: 2px solid #38bdf8; padding-bottom: 2px; }
+.faq-topnav .avatar { width: 22px; height: 22px; border-radius: 50%; background: #6366f1; color: #fff;
+  display: inline-flex; align-items: center; justify-content: center; font-size: 12px; }
+/* 步骤卡片：深色圆角 */
+div[data-testid="stVerticalBlockBorderWrapper"] {
+  background: #16233d; border-radius: 12px;
+  border: 1px solid #1e293b !important;
+  padding: 6px 8px; margin-bottom: 10px;
+}
+/* 底部状态栏 */
+.faq-statusbar {
+  border-top: 1px solid #1e293b; margin-top: 18px; padding: 10px 2px;
+  display: flex; justify-content: space-between; flex-wrap: wrap;
+  color: #64748b; font-size: 12px;
+}
+/* 预览气泡 */
+.bubble-user { background:#1e293b; border-radius:12px 12px 12px 4px; padding:8px 10px; margin:6px 0; color:#cbd5e1; font-size:13px; }
+.bubble-bot  { background:linear-gradient(90deg,#0ea5e9,#6366f1); border-radius:12px 12px 4px 12px; padding:8px 10px; margin:6px 0; color:#fff; font-size:13px; }
+</style>
+""", unsafe_allow_html=True)
 
 # 连接数据库（项目内 data/faq.db）
 DB_PATH = Path(__file__).resolve().parent / "data" / "faq.db"
@@ -38,135 +66,231 @@ def read_uploaded_text(uploaded) -> str:
     """读取上传的 txt/md/docx 文件，返回其中的纯文本"""
     suffix = uploaded.name.split(".")[-1].lower()
     if suffix == "docx":
-        # docx 是压缩包，用 python-docx 提取段落文本
         from docx import Document
         doc = Document(uploaded)
         return "\n".join(p.text for p in doc.paragraphs)
-    # 其他文本类文件直接解码
     return uploaded.read().decode("utf-8", errors="ignore")
 
 
-# ---- 侧边栏：LLM 配置 ----
+# ==================== 顶部导航条 ====================
+st.markdown("""
+<div class="faq-topnav">
+  <span class="brand">🤖 机器人活动 FAQ 问答工坊</span>
+  <span class="ver">v1.1</span>
+  <span class="nav-item active">FAQ 生成</span>
+  <span class="nav-item">人设库</span>
+  <span class="nav-item">模板中心</span>
+  <span class="nav-item">历史作品</span>
+  <span style="margin-left:auto"></span>
+  <span class="nav-item">🌓</span>
+  <span class="avatar">郑</span>
+</div>
+""", unsafe_allow_html=True)
+
+# ==================== 侧边栏：LLM 配置 ====================
 with st.sidebar:
-    st.header("⚙️ LLM 配置")
-    # 默认值优先从 .env 读取，用户仍可在界面上临时修改
+    st.markdown("### ⚙️ LLM 配置")
+
+    st.markdown("**基础配置**")
+    provider_list = list(PROVIDER_PRESETS.keys())
     env_provider = os.getenv("FAQ_PROVIDER", "mock")
+    default_provider = "deepseek" if env_provider == "openai-compat" else env_provider
     provider = st.selectbox(
         "Provider",
-        ["mock", "openai-compat"],
-        index=1 if env_provider == "openai-compat" else 0,
-        help="mock=离线演示；openai-compat=云API/Ollama（需填Key）",
+        provider_list,
+        index=provider_list.index(default_provider) if default_provider in provider_list else 0,
+        help="选择模型服务商；mock 为离线演示",
     )
-    api_key = st.text_input("API Key", value=os.getenv("FAQ_API_KEY", ""), type="password")
-    base_url = st.text_input("Base URL", os.getenv("FAQ_BASE_URL", "https://api.deepseek.com/v1"))
-    model = st.text_input("Model", os.getenv("FAQ_MODEL", "deepseek-chat"))
-    st.caption("Provider / API Key 可写入项目根目录 .env，启动自动读取")
+    preset = PROVIDER_PRESETS.get(provider, PROVIDER_PRESETS["deepseek"])
+    model = st.selectbox("模型选择", preset["models"], index=0)
 
-config = {
-    "provider": provider,
-    "api_key": api_key,
-    "base_url": base_url,
-    "model": model,
-}
-llm = create_client(config)
+    show_key = st.checkbox("显示密钥")
+    api_key = st.text_input(
+        "API Key",
+        value=os.getenv("FAQ_API_KEY", ""),
+        type="text" if show_key else "password",
+    )
+    base_url = st.text_input("Base URL", value=os.getenv("FAQ_BASE_URL", preset["base_url"]))
 
-# 连接测试按钮（调试学习点：先点这里，区分"代码问题"和"网络/Key问题"）
-if st.sidebar.button("🔌 测试连接"):
-    try:
-        reply = llm.generate("你是连接测试助手", "请只回复两个字：成功")
-        st.sidebar.success(f"连接成功！模型回复：{reply[:60]}")
-    except Exception as e:
-        st.sidebar.error(f"连接失败：{type(e).__name__}: {e}")
+    st.markdown("**连接检测**")
+    conn_status = st.session_state.get("conn_status", "gray")
+    dot_map = {"green": "🟢 已连接", "red": "🔴 连接失败", "gray": "⚪ 未检测"}
+    st.markdown(f"状态：{dot_map[conn_status]}")
 
-# ---- ① 客户内容 ----
-st.header("① 客户内容")
-activity_content = st.text_area("粘贴客户发来的活动内容", height=140)
-uploaded = st.file_uploader("或上传文件（txt / md / docx）", type=["txt", "md", "docx"])
-if uploaded is not None:
-    try:
-        activity_content = read_uploaded_text(uploaded)
-        st.success(f"已读取文件：{uploaded.name}（{len(activity_content)} 字）")
-    except Exception as e:
-        st.error(f"读取文件失败：{e}")
+    with st.expander("高级参数"):
+        temperature = st.slider("温度（越高越随机）", 0.0, 2.0,
+                                float(preset["default_temperature"]), 0.1)
+        max_tokens = st.number_input("最大输出 Token", 128, 8192, 2048, 64)
+        extra_system = st.text_area("自定义系统提示词（追加）", height=80)
+        if st.button("💾 保存配置"):
+            st.session_state["saved_config"] = {
+                "provider": provider, "api_key": api_key, "model": model,
+                "base_url": base_url, "temperature": temperature, "max_tokens": max_tokens,
+            }
+            st.toast("配置已保存（本次会话内）")
+        if st.button("↩️ 重置默认"):
+            for k in ["saved_config", "conn_status"]:
+                st.session_state.pop(k, None)
+            st.rerun()
 
-# ---- ② 人设配置 ----
-st.header("② 机器人人设")
-persona_text = st.text_area("人设内容（可编辑，默认灵犀X2）", get_default_persona(), height=220)
-if st.button("恢复默认人设"):
-    persona_text = get_default_persona()
-    st.rerun()
+    config = {
+        "provider": provider,
+        "api_key": api_key,
+        "base_url": base_url,
+        "model": model,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+    }
+    llm = create_client(config)
 
-# ---- ③ 生成与校对 ----
-st.header("③ 生成 FAQ 初稿")
-if st.button("🚀 生成 FAQ 初稿"):
-    if not activity_content.strip():
-        st.warning("请先在第①步粘贴或上传客户内容")
+    if st.button("🔌 测试连接"):
+        try:
+            reply = llm.generate("你是连接测试助手", "请只回复两个字：成功")
+            st.session_state["conn_status"] = "green"
+            st.success(f"连接成功！模型回复：{reply[:60]}")
+        except Exception as e:
+            st.session_state["conn_status"] = "red"
+            st.error(f"连接失败：{type(e).__name__}: {e}")
+
+# ==================== 主区 + 右侧预览 ====================
+col_main, col_preview = st.columns([3, 1], gap="large")
+
+with col_main:
+    # 分步进度条
+    st.markdown("""
+    <div style="display:flex;gap:8px;align-items:center;margin:4px 0 14px;
+                color:#94a3b8;font-size:13px;">
+      <span style="color:#22c55e;">✓ ①客户内容</span><span style="color:#334155;">→</span>
+      <span style="color:#22c55e;">✓ ②机器人人设</span><span style="color:#334155;">→</span>
+      <span style="color:#38bdf8;font-weight:700;">③ 生成FAQ初稿</span><span style="color:#334155;">→</span>
+      <span>④ 优化导出</span>
+    </div>
+    """, unsafe_allow_html=True)
+
+    # ① 客户内容卡片
+    with st.container(border=True):
+        st.markdown("#### ① 客户内容")
+        activity_content = st.text_area("粘贴客户发来的活动内容", height=120)
+        uploaded = st.file_uploader("或上传文件（txt / md / docx）", type=["txt", "md", "docx"])
+        if uploaded is not None:
+            try:
+                activity_content = read_uploaded_text(uploaded)
+                st.success(f"已读取文件：{uploaded.name}（{len(activity_content)} 字）")
+            except Exception as e:
+                st.error(f"读取文件失败：{e}")
+        st.caption(f"当前内容字数：{len(activity_content)}")
+
+    # ② 人设卡片
+    with st.container(border=True):
+        st.markdown("#### ② 机器人人设")
+        persona_text = st.text_area("人设内容（可编辑，默认灵犀X2）", get_default_persona(), height=160)
+        if st.button("恢复默认人设"):
+            persona_text = get_default_persona()
+            st.rerun()
+
+    # ③ 生成卡片
+    with st.container(border=True):
+        st.markdown("#### ③ 生成 FAQ 初稿")
+        gen_c1, gen_c2, gen_c3 = st.columns(3)
+        gen_count = gen_c1.selectbox("生成条数", [5, 10, 15, 20], index=2)
+        gen_style = gen_c2.selectbox("问答风格", ["正式", "活泼", "科普"], index=1)
+        if gen_c3.button("🚀 生成 FAQ 初稿"):
+            if not activity_content.strip():
+                st.warning("请先在第①步粘贴或上传客户内容")
+            else:
+                with st.spinner("大模型正在生成，请稍候..."):
+                    try:
+                        # 人设 + 高级参数里的自定义系统提示词，拼在一起给模型
+                        gen_persona = persona_text + (
+                            "\n" + extra_system if extra_system.strip() else ""
+                        )
+                        qa_list = generate_faq(llm, gen_persona, activity_content,
+                                               style=gen_style, count=gen_count)
+                        st.session_state["qa_list"] = qa_list
+                        st.success(f"生成成功，共 {len(qa_list)} 条问答")
+                    except Exception as e:
+                        st.error(f"生成失败：{type(e).__name__}: {e}")
+
+        if "qa_list" in st.session_state:
+            st.markdown("**校对问答（可直接改 / 增 / 删行）**")
+            df = pd.DataFrame(st.session_state["qa_list"])
+            edited = st.data_editor(df, num_rows="dynamic", use_container_width=True)
+            st.session_state["qa_list"] = edited.to_dict("records")
+
+    # ④ 优化导出卡片
+    with st.container(border=True):
+        st.markdown("#### ④ 保存与导出")
+        activity_name = st.text_input("活动名称（如：永定区庆八一拥军活动）")
+        exp_c1, exp_c2 = st.columns(2)
+        with exp_c1:
+            if st.button("💾 保存到数据库"):
+                if "qa_list" not in st.session_state or not st.session_state["qa_list"]:
+                    st.warning("还没有可保存的问答，请先生成")
+                elif not activity_name.strip():
+                    st.warning("请填写活动名称")
+                else:
+                    try:
+                        n = insert_faqs(conn, st.session_state["qa_list"], activity_name.strip())
+                        st.session_state["last_save_time"] = "刚刚"
+                        st.success(f"已保存 {n} 条问答到数据库")
+                    except Exception as e:
+                        st.error(f"保存失败：{type(e).__name__}: {e}")
+        with exp_c2:
+            if "qa_list" in st.session_state and st.session_state["qa_list"]:
+                try:
+                    with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as f:
+                        out = f.name
+                    export_to_excel(st.session_state["qa_list"], out)
+                    with open(out, "rb") as f:
+                        st.download_button(
+                            "📥 导出 Excel",
+                            f.read(),
+                            file_name="FAQ导入模板.xlsx",
+                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        )
+                    Path(out).unlink(missing_ok=True)
+                except Exception as e:
+                    st.error(f"导出失败：{type(e).__name__}: {e}")
+
+# 右侧：效果预览栏
+with col_preview:
+    st.markdown("#### 👁 效果预览")
+    preview_list = st.session_state.get("qa_list", [])
+    if preview_list:
+        p_idx = st.selectbox(
+            "选择查看的问答",
+            range(len(preview_list)),
+            format_func=lambda i: f"{i+1}. {preview_list[i]['question'][:12]}",
+            key="preview_idx",
+        )
+        q = preview_list[p_idx]
+        st.markdown(f'<div class="bubble-user">👤 {q["question"]}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="bubble-bot">🤖 {q["answer"]}</div>', unsafe_allow_html=True)
     else:
-        with st.spinner("大模型正在生成，请稍候..."):
-            try:
-                qa_list = generate_faq(llm, persona_text, activity_content)
-                # 存到会话状态，生成后表格仍可编辑
-                st.session_state["qa_list"] = qa_list
-                st.success(f"生成成功，共 {len(qa_list)} 条问答")
-            except Exception as e:
-                # 调试学习点：把原始异常展示到界面，方便排查
-                st.error(f"生成失败：{type(e).__name__}: {e}")
+        st.info("先生成 FAQ，这里会以对话气泡预览效果")
 
-# 可编辑表格：生成后保留编辑状态
-if "qa_list" in st.session_state:
-    st.subheader("校对问答（可直接改 / 增 / 删行）")
-    df = pd.DataFrame(st.session_state["qa_list"])
-    edited = st.data_editor(df, num_rows="dynamic", use_container_width=True)
-    # 表格编辑后同步回会话状态
-    st.session_state["qa_list"] = edited.to_dict("records")
+# ==================== 底部状态栏 ====================
+qa_list_all = st.session_state.get("qa_list", [])
+qa_total = len(qa_list_all)
+qa_chars = sum(len(q["question"]) + len(q["answer"]) for q in qa_list_all)
+status_dot = {"green": "🟢", "red": "🔴", "gray": "⚪"}[conn_status]
+last_save = st.session_state.get("last_save_time", "尚未保存")
+st.markdown(f"""
+<div class="faq-statusbar">
+  <span>{status_dot} 模型：{provider} / {model}</span>
+  <span>当前 FAQ：{qa_total} 条 · {qa_chars} 字</span>
+  <span>保存状态：{last_save}</span>
+</div>
+""", unsafe_allow_html=True)
 
-# ---- ④ 保存与导出 ----
-st.header("④ 保存与导出")
-activity_name = st.text_input("活动名称（如：永定区庆八一拥军活动）")
-col1, col2 = st.columns(2)
-
-with col1:
-    if st.button("💾 保存到数据库"):
-        if "qa_list" not in st.session_state or not st.session_state["qa_list"]:
-            st.warning("还没有可保存的问答，请先生成")
-        elif not activity_name.strip():
-            st.warning("请填写活动名称")
-        else:
-            try:
-                n = insert_faqs(conn, st.session_state["qa_list"], activity_name.strip())
-                st.success(f"已保存 {n} 条问答到数据库（同活动同问题自动更新）")
-            except Exception as e:
-                st.error(f"保存失败：{type(e).__name__}: {e}")
-
-with col2:
-    if st.button("📥 导出 Excel"):
-        if "qa_list" not in st.session_state or not st.session_state["qa_list"]:
-            st.warning("还没有可导出的问答，请先生成")
-        else:
-            try:
-                # 导出到临时文件，再交给浏览器下载
-                with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as f:
-                    out = f.name
-                export_to_excel(st.session_state["qa_list"], out)
-                with open(out, "rb") as f:
-                    st.download_button(
-                        "点击下载 Excel",
-                        f.read(),
-                        file_name="FAQ导入模板.xlsx",
-                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    )
-                Path(out).unlink(missing_ok=True)  # 用完删除临时文件
-            except Exception as e:
-                st.error(f"导出失败：{type(e).__name__}: {e}")
-
-# ---- 查看数据库已有内容 ----
+# ==================== 数据库查询区 ====================
+st.markdown("---")
 st.header("📚 数据库已有问答")
 view_activity = st.text_input("按活动名筛选（留空显示全部）")
 if st.button("查询"):
     rows = list_faqs(conn, view_activity.strip() if view_activity.strip() else None)
     if rows:
         st.dataframe(pd.DataFrame(rows))
-        # 每条后面放一个删除按钮
         for r in rows:
             if st.button(f"删除 #{r['id']} · {r['question'][:20]}", key=f"del_{r['id']}"):
                 delete_faq(conn, r["id"])
