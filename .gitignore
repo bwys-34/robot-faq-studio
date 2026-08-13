@@ -14,3 +14,6 @@ data/*.db
 # 系统
 .DS_Store
 Thumbs.db
+
+# 可视化设计素材（brainstorm 临时文件）
+.superpowers/
