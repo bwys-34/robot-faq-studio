@@ -13,6 +13,7 @@ def test_provider_presets_has_expected_keys():
         assert "base_url" in PROVIDER_PRESETS[name]
         assert "models" in PROVIDER_PRESETS[name]
         assert "default_model" in PROVIDER_PRESETS[name]
+        assert "default_temperature" in PROVIDER_PRESETS[name]
 
 
 def test_create_client_returns_mock_for_mock():
@@ -27,6 +28,7 @@ def test_create_client_uses_preset_defaults():
     assert isinstance(client, OpenAICompatClient)
     assert client.model == PROVIDER_PRESETS["deepseek"]["default_model"]
     assert client.base_url == PROVIDER_PRESETS["deepseek"]["base_url"]
+    assert client.temperature == PROVIDER_PRESETS["deepseek"]["default_temperature"]
 
 
 def test_openai_generate_passes_temperature_and_max_tokens(monkeypatch):
