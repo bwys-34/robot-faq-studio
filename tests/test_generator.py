@@ -79,6 +79,7 @@ def test_rewrite_qa_keeps_question_by_default():
     rewrite_qa(fake, "人设", "Q1", "A1", "改改")
     system, user = fake.calls[0]
     assert "问题保持不变" in user
+    assert "改改" in user
 
 
 def test_rewrite_qa_allows_question_change():
