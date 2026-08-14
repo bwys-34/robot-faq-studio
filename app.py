@@ -102,20 +102,20 @@ page = st.radio(
 with st.sidebar:
     st.markdown("### ⚙️ LLM 配置")
 
-    # 启动时从 settings.json 恢复配置（无则保持 .env / 默认），并校验 provider/model
+    # 启动时从 settings.json 恢复配置（仅首次加载生效，之后用户改动优先），并校验 provider/model
     _saved = load_settings()
     _models = PROVIDER_PRESETS.get(_saved.get("provider"), {}).get("models", [])
-    if _saved.get("provider") in PROVIDER_PRESETS:
+    if "cfg_provider" not in st.session_state and _saved.get("provider") in PROVIDER_PRESETS:
         st.session_state["cfg_provider"] = _saved["provider"]
-    if _saved.get("model") in _models:
+    if "cfg_model" not in st.session_state and _saved.get("model") in _models:
         st.session_state["cfg_model"] = _saved["model"]
-    if "base_url" in _saved:
+    if "cfg_base_url" not in st.session_state and "base_url" in _saved:
         st.session_state["cfg_base_url"] = _saved["base_url"]
-    if "temperature" in _saved:
+    if "cfg_temperature" not in st.session_state and "temperature" in _saved:
         st.session_state["cfg_temperature"] = _saved["temperature"]
-    if "max_tokens" in _saved:
+    if "cfg_max_tokens" not in st.session_state and "max_tokens" in _saved:
         st.session_state["cfg_max_tokens"] = _saved["max_tokens"]
-    if "extra_system" in _saved:
+    if "cfg_extra_system" not in st.session_state and "extra_system" in _saved:
         st.session_state["cfg_extra_system"] = _saved["extra_system"]
 
     st.markdown("**基础配置**")
