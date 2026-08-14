@@ -241,6 +241,53 @@ with col_main:
     # ④ 优化导出卡片
     with st.container(border=True):
         st.markdown("#### ④ 保存与导出")
+        st.markdown("**🛠 按意见重写某一条**")
+        qa_list_now = st.session_state.get("qa_list", [])
+        if qa_list_now:
+            r_idx = st.selectbox(
+                "选择要改的问答",
+                range(len(qa_list_now)),
+                format_func=lambda i: f"{i+1}. {qa_list_now[i]['question'][:15]}",
+                key="rewrite_idx",
+            )
+            # 预设意见标签：点击自动填入意见框
+            presets = [
+                ("更口语化", "更口语化一点，像和朋友聊天"),
+                ("更正式", "更正式专业一点"),
+                ("缩短字数", "更精简，控制在30字内"),
+                ("增加互动感", "增加互动感，带语气词"),
+            ]
+            p_cols = st.columns(4)
+            for j, (label, text) in enumerate(presets):
+                with p_cols[j]:
+                    if st.button(label, key=f"preset_{label}"):
+                        st.session_state["rewrite_feedback"] = text
+                        st.rerun()
+            feedback = st.text_input("你的修改意见", key="rewrite_feedback")
+            rewrite_question = st.checkbox("连问题一起改（默认只重写答案）")
+            if st.button("🔁 按意见重新生成"):
+                if not feedback.strip():
+                    st.warning("请先输入修改意见")
+                else:
+                    try:
+                        gen_persona = persona_text + (
+                            "\n" + extra_system if extra_system.strip() else ""
+                        )
+                        new_qa = rewrite_qa(
+                            llm, gen_persona,
+                            qa_list_now[r_idx]["question"],
+                            qa_list_now[r_idx]["answer"],
+                            feedback,
+                            rewrite_question=rewrite_question,
+                        )
+                        st.session_state["qa_list"][r_idx] = new_qa
+                        st.session_state.pop("rewrite_feedback", None)
+                        st.success(f"已重写第 {r_idx + 1} 条")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"重写失败：{type(e).__name__}: {e}")
+        else:
+            st.caption("先生成问答后，可在这里对某一条提出修改意见")
         activity_name = st.text_input("活动名称（如：永定区庆八一拥军活动）")
         exp_c1, exp_c2 = st.columns(2)
         with exp_c1:
