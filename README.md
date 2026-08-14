@@ -6,8 +6,13 @@
 ## 功能流程
 
 ```
-客户内容 → 人设配置 → 大模型生成FAQ初稿 → 人工校对 → 存库 → 导出Excel
+客户内容 → 人设配置 → 大模型生成FAQ初稿 → 人工校对/按意见重写 → 存库 → 导出Excel
 ```
+
+## 界面
+
+- 深色工具型布局：顶部导航 / 左侧配置 / 中央分步卡片 / 右侧效果预览 / 底部状态栏
+- 按意见重写某一条：在"保存与导出"卡片里选择一条问答，点预设意见标签或输入自己的意见，点"按意见重新生成"即可只重写该条（默认只改答案，勾选"连问题一起改"可连问题一起改）
 
 ## 快速开始
 
@@ -23,11 +28,17 @@ python -m streamlit run app.py
 
 ## LLM 配置
 
-| 模式 | 说明 | 配置 |
-|---|---|---|
-| mock | 离线演示，无需 Key | Provider 选 mock |
-| openai-compat | 云 API（DeepSeek/通义等） | 填 API Key / Base URL / Model |
-| ollama | 本地模型 | Base URL 填 http://localhost:11434/v1 |
+左侧栏选择 Provider（DeepSeek / 豆包 / 通义 / 智谱 / Mock），支持模型选择、API Key（可显示/隐藏）、Base URL。
+
+| Provider | 说明 |
+|---|---|
+| deepseek | DeepSeek 官方 API（需 Key） |
+| 豆包 | 火山引擎豆包（需 Key） |
+| 通义 | 阿里云百炼（需 Key） |
+| 智谱 | 智谱 GLM（需 Key） |
+| mock | 离线演示，无需 Key，可跑通全流程 |
+
+高级参数（温度 / 最大 Token / 自定义系统提示词）在左侧栏"高级参数"折叠区，可保存配置。
 
 ## 模块结构
 
@@ -35,7 +46,7 @@ python -m streamlit run app.py
 |---|---|
 | app.py | Streamlit 界面（四步流程） |
 | src/persona.py | 人设文件读取 |
-| src/llm_client.py | LLM 客户端（云/Ollama/Mock） |
+| src/llm_client.py | LLM 客户端（多 Provider/Mock） |
 | src/generator.py | 提示词构建 + 回答解析 |
 | src/storage.py | SQLite 增删改查 |
 | src/exporter.py | 导出平台格式 Excel |
