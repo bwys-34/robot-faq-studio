@@ -17,3 +17,6 @@ Thumbs.db
 
 # 可视化设计素材（brainstorm 临时文件）
 .superpowers/
+
+# 本地运行时生成的配置（不含密钥，但防本地值漂进仓库）
+data/settings.json
