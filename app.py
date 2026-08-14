@@ -19,8 +19,9 @@ load_dotenv()
 from src.exporter import export_to_excel
 from src.generator import generate_faq, rewrite_qa
 from src.llm_client import PROVIDER_PRESETS, create_client
-from src.persona import get_default_persona
-from src.storage import delete_faq, get_connection, insert_faqs, list_faqs
+from src.persona import get_default_persona, seed_personas
+from src.settings import SETTINGS_PATH, load_settings, save_settings
+from src.storage import get_connection, insert_faqs, list_faqs, delete_faq
 
 st.set_page_config(page_title="机器人活动 FAQ 问答工坊", layout="wide")
 
@@ -62,6 +63,9 @@ div[data-testid="stVerticalBlockBorderWrapper"] {
 DB_PATH = Path(__file__).resolve().parent / "data" / "faq.db"
 conn = get_connection(str(DB_PATH))
 
+# 首次启动：把默认人设灌进人设库（表非空则跳过）
+seed_personas(conn)
+
 
 def read_uploaded_text(uploaded) -> str:
     """读取上传的 txt/md/docx 文件，返回其中的纯文本"""
@@ -77,33 +81,42 @@ def read_uploaded_text(uploaded) -> str:
 st.markdown("""
 <div class="faq-topnav">
   <span class="brand">🤖 机器人活动 FAQ 问答工坊</span>
-  <span class="ver">v1.1</span>
-  <span class="nav-item active">FAQ 生成</span>
-  <span class="nav-item">人设库</span>
-  <span class="nav-item">模板中心</span>
-  <span class="nav-item">历史作品</span>
+  <span class="ver">v1.2</span>
   <span style="margin-left:auto"></span>
   <span class="nav-item">🌓</span>
   <span class="avatar">郑</span>
 </div>
 """, unsafe_allow_html=True)
 
+# 页面切换（三个标签页）
+page = st.radio(
+    "导航",
+    ["faq", "personas", "history"],
+    format_func=lambda v: {"faq": "📄 FAQ 生成", "personas": "🤖 人设库", "history": "🗂️ 历史作品"}[v],
+    horizontal=True,
+    label_visibility="collapsed",
+    key="page",
+)
+
 # ==================== 侧边栏：LLM 配置 ====================
 with st.sidebar:
     st.markdown("### ⚙️ LLM 配置")
 
-    # 若存在已保存的配置，重跑页面后自动恢复到各控件（key: cfg_*）
-    # 校验 provider/model 仍存在：无效值跳过，交由下拉框回退默认，避免 selectbox 抛错
-    if "saved_config" in st.session_state:
-        _saved = st.session_state["saved_config"]
-        _prov = _saved.get("provider")
-        _models = PROVIDER_PRESETS.get(_prov, {}).get("models", []) if _prov else []
-        for _k, _v in _saved.items():
-            if _k == "provider" and _v not in PROVIDER_PRESETS:
-                continue
-            if _k == "model" and _v not in _models:
-                continue
-            st.session_state[f"cfg_{_k}"] = _v
+    # 启动时从 settings.json 恢复配置（无则保持 .env / 默认），并校验 provider/model
+    _saved = load_settings()
+    _models = PROVIDER_PRESETS.get(_saved.get("provider"), {}).get("models", [])
+    if _saved.get("provider") in PROVIDER_PRESETS:
+        st.session_state["cfg_provider"] = _saved["provider"]
+    if _saved.get("model") in _models:
+        st.session_state["cfg_model"] = _saved["model"]
+    if "base_url" in _saved:
+        st.session_state["cfg_base_url"] = _saved["base_url"]
+    if "temperature" in _saved:
+        st.session_state["cfg_temperature"] = _saved["temperature"]
+    if "max_tokens" in _saved:
+        st.session_state["cfg_max_tokens"] = _saved["max_tokens"]
+    if "extra_system" in _saved:
+        st.session_state["cfg_extra_system"] = _saved["extra_system"]
 
     st.markdown("**基础配置**")
     provider_list = list(PROVIDER_PRESETS.keys())
@@ -137,17 +150,18 @@ with st.sidebar:
         temperature = st.slider("温度（越高越随机）", 0.0, 2.0,
                                 float(preset["default_temperature"]), 0.1, key="cfg_temperature")
         max_tokens = st.number_input("最大输出 Token", 128, 8192, 2048, 64, key="cfg_max_tokens")
-        extra_system = st.text_area("自定义系统提示词（追加）", height=80)
+        extra_system = st.text_area("自定义系统提示词（追加）", height=80, key="cfg_extra_system")
         if st.button("💾 保存配置"):
-            st.session_state["saved_config"] = {
-                "provider": provider, "api_key": api_key, "model": model,
-                "base_url": base_url, "temperature": temperature, "max_tokens": max_tokens,
-            }
-            st.toast("配置已保存，重跑页面后自动恢复")
+            save_settings({
+                "provider": provider, "model": model, "base_url": base_url,
+                "temperature": temperature, "max_tokens": max_tokens,
+                "extra_system": extra_system,
+            })
+            st.toast("配置已保存到 data/settings.json")
         if st.button("↩️ 重置默认"):
-            for _k in ["saved_config", "conn_status",
-                       "cfg_provider", "cfg_model", "cfg_api_key", "cfg_base_url",
-                       "cfg_temperature", "cfg_max_tokens"]:
+            SETTINGS_PATH.unlink(missing_ok=True)
+            for _k in ["cfg_provider", "cfg_model", "cfg_api_key", "cfg_base_url",
+                       "cfg_temperature", "cfg_max_tokens", "cfg_extra_system"]:
                 st.session_state.pop(_k, None)
             st.rerun()
 
@@ -170,174 +184,197 @@ with st.sidebar:
             st.session_state["conn_status"] = "red"
             st.error(f"连接失败：{type(e).__name__}: {e}")
 
-# ==================== 主区 + 右侧预览 ====================
-col_main, col_preview = st.columns([3, 1], gap="large")
+# ==================== 页面内容（按顶部标签切换） ====================
+if page == "faq":
+    # ---- 主区 + 右侧预览（原样移入，仅两处加 key） ----
+    col_main, col_preview = st.columns([3, 1], gap="large")
 
-with col_main:
-    # 分步进度条
-    st.markdown("""
-    <div style="display:flex;gap:8px;align-items:center;margin:4px 0 14px;
-                color:#94a3b8;font-size:13px;">
-      <span style="color:#22c55e;">✓ ①客户内容</span><span style="color:#334155;">→</span>
-      <span style="color:#22c55e;">✓ ②机器人人设</span><span style="color:#334155;">→</span>
-      <span style="color:#38bdf8;font-weight:700;">③ 生成FAQ初稿</span><span style="color:#334155;">→</span>
-      <span>④ 优化导出</span>
-    </div>
-    """, unsafe_allow_html=True)
+    with col_main:
+        # 分步进度条
+        st.markdown("""
+        <div style="display:flex;gap:8px;align-items:center;margin:4px 0 14px;
+                    color:#94a3b8;font-size:13px;">
+          <span style="color:#22c55e;">✓ ①客户内容</span><span style="color:#334155;">→</span>
+          <span style="color:#22c55e;">✓ ②机器人人设</span><span style="color:#334155;">→</span>
+          <span style="color:#38bdf8;font-weight:700;">③ 生成FAQ初稿</span><span style="color:#334155;">→</span>
+          <span>④ 优化导出</span>
+        </div>
+        """, unsafe_allow_html=True)
 
-    # ① 客户内容卡片
-    with st.container(border=True):
-        st.markdown("#### ① 客户内容")
-        activity_content = st.text_area("粘贴客户发来的活动内容", height=120)
-        uploaded = st.file_uploader("或上传文件（txt / md / docx）", type=["txt", "md", "docx"])
-        if uploaded is not None:
-            try:
-                activity_content = read_uploaded_text(uploaded)
-                st.success(f"已读取文件：{uploaded.name}（{len(activity_content)} 字）")
-            except Exception as e:
-                st.error(f"读取文件失败：{e}")
-        st.caption(f"当前内容字数：{len(activity_content)}")
-
-    # ② 人设卡片
-    with st.container(border=True):
-        st.markdown("#### ② 机器人人设")
-        # “恢复默认”请求需在 text_area 创建前写入 session_state，否则 Streamlit 会拒绝修改已实例化的控件值
-        if st.session_state.pop("persona_reset", False):
-            st.session_state["persona_text"] = get_default_persona()
-        persona_text = st.text_area("人设内容（可编辑，默认灵犀X2）", get_default_persona(), height=160, key="persona_text")
-        if st.button("恢复默认人设"):
-            st.session_state["persona_reset"] = True
-            st.rerun()
-
-    # ③ 生成卡片
-    with st.container(border=True):
-        st.markdown("#### ③ 生成 FAQ 初稿")
-        gen_c1, gen_c2, gen_c3 = st.columns(3)
-        gen_count = gen_c1.selectbox("生成条数", [5, 10, 15, 20], index=2)
-        gen_style = gen_c2.selectbox("问答风格", ["正式", "活泼", "科普"], index=1)
-        if gen_c3.button("🚀 生成 FAQ 初稿"):
-            if not activity_content.strip():
-                st.warning("请先在第①步粘贴或上传客户内容")
-            else:
-                with st.spinner("大模型正在生成，请稍候..."):
-                    try:
-                        # 人设 + 高级参数里的自定义系统提示词，拼在一起给模型
-                        gen_persona = persona_text + (
-                            "\n" + extra_system if extra_system.strip() else ""
-                        )
-                        qa_list = generate_faq(llm, gen_persona, activity_content,
-                                               style=gen_style, count=gen_count)
-                        st.session_state["qa_list"] = qa_list
-                        st.success(f"生成成功，共 {len(qa_list)} 条问答")
-                    except Exception as e:
-                        st.error(f"生成失败：{type(e).__name__}: {e}")
-
-        if "qa_list" in st.session_state:
-            st.markdown("**校对问答（可直接改 / 增 / 删行）**")
-            df = pd.DataFrame(st.session_state["qa_list"])
-            edited = st.data_editor(df, num_rows="dynamic", use_container_width=True)
-            st.session_state["qa_list"] = edited.to_dict("records")
-
-    # ④ 优化导出卡片
-    with st.container(border=True):
-        st.markdown("#### ④ 保存与导出")
-        st.markdown("**🛠 按意见重写某一条**")
-        qa_list_now = st.session_state.get("qa_list", [])
-        if qa_list_now:
-            r_idx = st.selectbox(
-                "选择要改的问答",
-                range(len(qa_list_now)),
-                format_func=lambda i: f"{i+1}. {qa_list_now[i]['question'][:15]}",
-                key="rewrite_idx",
-            )
-            # 预设意见标签：点击自动填入意见框
-            presets = [
-                ("更口语化", "更口语化一点，像和朋友聊天"),
-                ("更正式", "更正式专业一点"),
-                ("缩短字数", "更精简，控制在30字内"),
-                ("增加互动感", "增加互动感，带语气词"),
-            ]
-            p_cols = st.columns(4)
-            for j, (label, text) in enumerate(presets):
-                with p_cols[j]:
-                    if st.button(label, key=f"preset_{label}"):
-                        st.session_state["rewrite_feedback"] = text
-                        st.rerun()
-            feedback = st.text_input("你的修改意见", key="rewrite_feedback")
-            rewrite_question = st.checkbox("连问题一起改（默认只重写答案）")
-            if st.button("🔁 按意见重新生成"):
-                if not feedback.strip():
-                    st.warning("请先输入修改意见")
-                else:
-                    try:
-                        gen_persona = persona_text + (
-                            "\n" + extra_system if extra_system.strip() else ""
-                        )
-                        new_qa = rewrite_qa(
-                            llm, gen_persona,
-                            qa_list_now[r_idx]["question"],
-                            qa_list_now[r_idx]["answer"],
-                            feedback,
-                            rewrite_question=rewrite_question,
-                        )
-                        st.session_state["qa_list"][r_idx] = new_qa
-                        st.session_state.pop("rewrite_feedback", None)
-                        st.success(f"已重写第 {r_idx + 1} 条")
-                        st.rerun()
-                    except Exception as e:
-                        st.error(f"重写失败：{type(e).__name__}: {e}")
-        else:
-            st.caption("先生成问答后，可在这里对某一条提出修改意见")
-        activity_name = st.text_input("活动名称（如：永定区庆八一拥军活动）")
-        exp_c1, exp_c2 = st.columns(2)
-        with exp_c1:
-            if st.button("💾 保存到数据库"):
-                if "qa_list" not in st.session_state or not st.session_state["qa_list"]:
-                    st.warning("还没有可保存的问答，请先生成")
-                elif not activity_name.strip():
-                    st.warning("请填写活动名称")
-                else:
-                    try:
-                        n = insert_faqs(conn, st.session_state["qa_list"], activity_name.strip())
-                        st.session_state["last_save_time"] = "刚刚"
-                        st.success(f"已保存 {n} 条问答到数据库")
-                    except Exception as e:
-                        st.error(f"保存失败：{type(e).__name__}: {e}")
-        with exp_c2:
-            if "qa_list" in st.session_state and st.session_state["qa_list"]:
+        # ① 客户内容卡片
+        with st.container(border=True):
+            st.markdown("#### ① 客户内容")
+            activity_content = st.text_area("粘贴客户发来的活动内容", height=120, key="activity_content")
+            uploaded = st.file_uploader("或上传文件（txt / md / docx）", type=["txt", "md", "docx"])
+            if uploaded is not None:
                 try:
-                    with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as f:
-                        out = f.name
-                    export_to_excel(st.session_state["qa_list"], out)
-                    with open(out, "rb") as f:
-                        st.download_button(
-                            "📥 导出 Excel",
-                            f.read(),
-                            file_name="FAQ导入模板.xlsx",
-                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        )
-                    Path(out).unlink(missing_ok=True)
+                    activity_content = read_uploaded_text(uploaded)
+                    st.success(f"已读取文件：{uploaded.name}（{len(activity_content)} 字）")
                 except Exception as e:
-                    st.error(f"导出失败：{type(e).__name__}: {e}")
+                    st.error(f"读取文件失败：{e}")
+            st.caption(f"当前内容字数：{len(activity_content)}")
 
-# 右侧：效果预览栏
-with col_preview:
-    st.markdown("#### 👁 效果预览")
-    preview_list = st.session_state.get("qa_list", [])
-    if preview_list:
-        p_idx = st.selectbox(
-            "选择查看的问答",
-            range(len(preview_list)),
-            format_func=lambda i: f"{i+1}. {preview_list[i]['question'][:12]}",
-            key="preview_idx",
-        )
-        q = preview_list[p_idx]
-        st.markdown(f'<div class="bubble-user">👤 {escape(q["question"])}</div>', unsafe_allow_html=True)
-        st.markdown(f'<div class="bubble-bot">🤖 {escape(q["answer"])}</div>', unsafe_allow_html=True)
-    else:
-        st.info("先生成 FAQ，这里会以对话气泡预览效果")
+        # ② 人设卡片
+        with st.container(border=True):
+            st.markdown("#### ② 机器人人设")
+            # “恢复默认”请求需在 text_area 创建前写入 session_state，否则 Streamlit 会拒绝修改已实例化的控件值
+            if st.session_state.pop("persona_reset", False):
+                st.session_state["persona_text"] = get_default_persona()
+            persona_text = st.text_area("人设内容（可编辑，默认灵犀X2）", get_default_persona(), height=160, key="persona_text")
+            if st.button("恢复默认人设"):
+                st.session_state["persona_reset"] = True
+                st.rerun()
 
-# ==================== 底部状态栏 ====================
+        # ③ 生成卡片
+        with st.container(border=True):
+            st.markdown("#### ③ 生成 FAQ 初稿")
+            gen_c1, gen_c2, gen_c3 = st.columns(3)
+            gen_count = gen_c1.selectbox("生成条数", [5, 10, 15, 20], index=2)
+            gen_style = gen_c2.selectbox("问答风格", ["正式", "活泼", "科普"], index=1)
+            if gen_c3.button("🚀 生成 FAQ 初稿"):
+                if not activity_content.strip():
+                    st.warning("请先在第①步粘贴或上传客户内容")
+                else:
+                    with st.spinner("大模型正在生成，请稍候..."):
+                        try:
+                            # 人设 + 高级参数里的自定义系统提示词，拼在一起给模型
+                            gen_persona = persona_text + (
+                                "\n" + extra_system if extra_system.strip() else ""
+                            )
+                            qa_list = generate_faq(llm, gen_persona, activity_content,
+                                                   style=gen_style, count=gen_count)
+                            st.session_state["qa_list"] = qa_list
+                            st.success(f"生成成功，共 {len(qa_list)} 条问答")
+                        except Exception as e:
+                            st.error(f"生成失败：{type(e).__name__}: {e}")
+
+            if "qa_list" in st.session_state:
+                st.markdown("**校对问答（可直接改 / 增 / 删行）**")
+                df = pd.DataFrame(st.session_state["qa_list"])
+                edited = st.data_editor(df, num_rows="dynamic", use_container_width=True)
+                st.session_state["qa_list"] = edited.to_dict("records")
+
+        # ④ 优化导出卡片
+        with st.container(border=True):
+            st.markdown("#### ④ 保存与导出")
+            st.markdown("**🛠 按意见重写某一条**")
+            qa_list_now = st.session_state.get("qa_list", [])
+            if qa_list_now:
+                r_idx = st.selectbox(
+                    "选择要改的问答",
+                    range(len(qa_list_now)),
+                    format_func=lambda i: f"{i+1}. {qa_list_now[i]['question'][:15]}",
+                    key="rewrite_idx",
+                )
+                # 预设意见标签：点击自动填入意见框
+                presets = [
+                    ("更口语化", "更口语化一点，像和朋友聊天"),
+                    ("更正式", "更正式专业一点"),
+                    ("缩短字数", "更精简，控制在30字内"),
+                    ("增加互动感", "增加互动感，带语气词"),
+                ]
+                p_cols = st.columns(4)
+                for j, (label, text) in enumerate(presets):
+                    with p_cols[j]:
+                        if st.button(label, key=f"preset_{label}"):
+                            st.session_state["rewrite_feedback"] = text
+                            st.rerun()
+                feedback = st.text_input("你的修改意见", key="rewrite_feedback")
+                rewrite_question = st.checkbox("连问题一起改（默认只重写答案）")
+                if st.button("🔁 按意见重新生成"):
+                    if not feedback.strip():
+                        st.warning("请先输入修改意见")
+                    else:
+                        try:
+                            gen_persona = persona_text + (
+                                "\n" + extra_system if extra_system.strip() else ""
+                            )
+                            new_qa = rewrite_qa(
+                                llm, gen_persona,
+                                qa_list_now[r_idx]["question"],
+                                qa_list_now[r_idx]["answer"],
+                                feedback,
+                                rewrite_question=rewrite_question,
+                            )
+                            st.session_state["qa_list"][r_idx] = new_qa
+                            st.session_state.pop("rewrite_feedback", None)
+                            st.success(f"已重写第 {r_idx + 1} 条")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"重写失败：{type(e).__name__}: {e}")
+            else:
+                st.caption("先生成问答后，可在这里对某一条提出修改意见")
+            activity_name = st.text_input("活动名称（如：永定区庆八一拥军活动）", key="activity_name")
+            exp_c1, exp_c2 = st.columns(2)
+            with exp_c1:
+                if st.button("💾 保存到数据库"):
+                    if "qa_list" not in st.session_state or not st.session_state["qa_list"]:
+                        st.warning("还没有可保存的问答，请先生成")
+                    elif not activity_name.strip():
+                        st.warning("请填写活动名称")
+                    else:
+                        try:
+                            n = insert_faqs(conn, st.session_state["qa_list"], activity_name.strip())
+                            st.session_state["last_save_time"] = "刚刚"
+                            st.success(f"已保存 {n} 条问答到数据库")
+                        except Exception as e:
+                            st.error(f"保存失败：{type(e).__name__}: {e}")
+            with exp_c2:
+                if "qa_list" in st.session_state and st.session_state["qa_list"]:
+                    try:
+                        with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as f:
+                            out = f.name
+                        export_to_excel(st.session_state["qa_list"], out)
+                        with open(out, "rb") as f:
+                            st.download_button(
+                                "📥 导出 Excel",
+                                f.read(),
+                                file_name="FAQ导入模板.xlsx",
+                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            )
+                        Path(out).unlink(missing_ok=True)
+                    except Exception as e:
+                        st.error(f"导出失败：{type(e).__name__}: {e}")
+
+    # 右侧：效果预览栏
+    with col_preview:
+        st.markdown("#### 👁 效果预览")
+        preview_list = st.session_state.get("qa_list", [])
+        if preview_list:
+            p_idx = st.selectbox(
+                "选择查看的问答",
+                range(len(preview_list)),
+                format_func=lambda i: f"{i+1}. {preview_list[i]['question'][:12]}",
+                key="preview_idx",
+            )
+            q = preview_list[p_idx]
+            st.markdown(f'<div class="bubble-user">👤 {escape(q["question"])}</div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="bubble-bot">🤖 {escape(q["answer"])}</div>', unsafe_allow_html=True)
+        else:
+            st.info("先生成 FAQ，这里会以对话气泡预览效果")
+
+    # ---- 数据库查询区（旧版，只留在 FAQ 页底部） ----
+    st.markdown("---")
+    st.header("📚 数据库已有问答")
+    view_activity = st.text_input("按活动名筛选（留空显示全部）")
+    if st.button("查询"):
+        rows = list_faqs(conn, view_activity.strip() if view_activity.strip() else None)
+        if rows:
+            st.dataframe(pd.DataFrame(rows))
+            for r in rows:
+                if st.button(f"删除 #{r['id']} · {r['question'][:20]}", key=f"del_{r['id']}"):
+                    delete_faq(conn, r["id"])
+                    st.rerun()
+        else:
+            st.info("暂无匹配的问答记录")
+
+elif page == "personas":
+    st.info("🤖 人设库建设中（下一步实现）")
+
+elif page == "history":
+    st.info("🗂️ 历史作品建设中（下一步实现）")
+
+# ==================== 底部状态栏（三个页面共用） ====================
 qa_list_all = st.session_state.get("qa_list", [])
 qa_total = len(qa_list_all)
 qa_chars = sum(len(q["question"]) + len(q["answer"]) for q in qa_list_all)
@@ -350,18 +387,3 @@ st.markdown(f"""
   <span>保存状态：{last_save}</span>
 </div>
 """, unsafe_allow_html=True)
-
-# ==================== 数据库查询区 ====================
-st.markdown("---")
-st.header("📚 数据库已有问答")
-view_activity = st.text_input("按活动名筛选（留空显示全部）")
-if st.button("查询"):
-    rows = list_faqs(conn, view_activity.strip() if view_activity.strip() else None)
-    if rows:
-        st.dataframe(pd.DataFrame(rows))
-        for r in rows:
-            if st.button(f"删除 #{r['id']} · {r['question'][:20]}", key=f"del_{r['id']}"):
-                delete_faq(conn, r["id"])
-                st.rerun()
-    else:
-        st.info("暂无匹配的问答记录")
