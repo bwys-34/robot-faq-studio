@@ -7,6 +7,7 @@
 """
 import os
 import tempfile
+from html import escape
 from pathlib import Path
 
 import pandas as pd
@@ -91,6 +92,19 @@ st.markdown("""
 with st.sidebar:
     st.markdown("### ⚙️ LLM 配置")
 
+    # 若存在已保存的配置，重跑页面后自动恢复到各控件（key: cfg_*）
+    # 校验 provider/model 仍存在：无效值跳过，交由下拉框回退默认，避免 selectbox 抛错
+    if "saved_config" in st.session_state:
+        _saved = st.session_state["saved_config"]
+        _prov = _saved.get("provider")
+        _models = PROVIDER_PRESETS.get(_prov, {}).get("models", []) if _prov else []
+        for _k, _v in _saved.items():
+            if _k == "provider" and _v not in PROVIDER_PRESETS:
+                continue
+            if _k == "model" and _v not in _models:
+                continue
+            st.session_state[f"cfg_{_k}"] = _v
+
     st.markdown("**基础配置**")
     provider_list = list(PROVIDER_PRESETS.keys())
     env_provider = os.getenv("FAQ_PROVIDER", "mock")
@@ -100,17 +114,19 @@ with st.sidebar:
         provider_list,
         index=provider_list.index(default_provider) if default_provider in provider_list else 0,
         help="选择模型服务商；mock 为离线演示",
+        key="cfg_provider",
     )
     preset = PROVIDER_PRESETS.get(provider, PROVIDER_PRESETS["deepseek"])
-    model = st.selectbox("模型选择", preset["models"], index=0)
+    model = st.selectbox("模型选择", preset["models"], index=0, key="cfg_model")
 
     show_key = st.checkbox("显示密钥")
     api_key = st.text_input(
         "API Key",
         value=os.getenv("FAQ_API_KEY", ""),
         type="text" if show_key else "password",
+        key="cfg_api_key",
     )
-    base_url = st.text_input("Base URL", value=os.getenv("FAQ_BASE_URL", preset["base_url"]))
+    base_url = st.text_input("Base URL", value=os.getenv("FAQ_BASE_URL", preset["base_url"]), key="cfg_base_url")
 
     st.markdown("**连接检测**")
     conn_status = st.session_state.get("conn_status", "gray")
@@ -119,18 +135,20 @@ with st.sidebar:
 
     with st.expander("高级参数"):
         temperature = st.slider("温度（越高越随机）", 0.0, 2.0,
-                                float(preset["default_temperature"]), 0.1)
-        max_tokens = st.number_input("最大输出 Token", 128, 8192, 2048, 64)
+                                float(preset["default_temperature"]), 0.1, key="cfg_temperature")
+        max_tokens = st.number_input("最大输出 Token", 128, 8192, 2048, 64, key="cfg_max_tokens")
         extra_system = st.text_area("自定义系统提示词（追加）", height=80)
         if st.button("💾 保存配置"):
             st.session_state["saved_config"] = {
                 "provider": provider, "api_key": api_key, "model": model,
                 "base_url": base_url, "temperature": temperature, "max_tokens": max_tokens,
             }
-            st.toast("配置已保存（本次会话内）")
+            st.toast("配置已保存，重跑页面后自动恢复")
         if st.button("↩️ 重置默认"):
-            for k in ["saved_config", "conn_status"]:
-                st.session_state.pop(k, None)
+            for _k in ["saved_config", "conn_status",
+                       "cfg_provider", "cfg_model", "cfg_api_key", "cfg_base_url",
+                       "cfg_temperature", "cfg_max_tokens"]:
+                st.session_state.pop(_k, None)
             st.rerun()
 
     config = {
@@ -183,9 +201,12 @@ with col_main:
     # ② 人设卡片
     with st.container(border=True):
         st.markdown("#### ② 机器人人设")
-        persona_text = st.text_area("人设内容（可编辑，默认灵犀X2）", get_default_persona(), height=160)
+        # “恢复默认”请求需在 text_area 创建前写入 session_state，否则 Streamlit 会拒绝修改已实例化的控件值
+        if st.session_state.pop("persona_reset", False):
+            st.session_state["persona_text"] = get_default_persona()
+        persona_text = st.text_area("人设内容（可编辑，默认灵犀X2）", get_default_persona(), height=160, key="persona_text")
         if st.button("恢复默认人设"):
-            persona_text = get_default_persona()
+            st.session_state["persona_reset"] = True
             st.rerun()
 
     # ③ 生成卡片
@@ -264,8 +285,8 @@ with col_preview:
             key="preview_idx",
         )
         q = preview_list[p_idx]
-        st.markdown(f'<div class="bubble-user">👤 {q["question"]}</div>', unsafe_allow_html=True)
-        st.markdown(f'<div class="bubble-bot">🤖 {q["answer"]}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="bubble-user">👤 {escape(q["question"])}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="bubble-bot">🤖 {escape(q["answer"])}</div>', unsafe_allow_html=True)
     else:
         st.info("先生成 FAQ，这里会以对话气泡预览效果")
 
