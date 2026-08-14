@@ -23,3 +23,10 @@ def test_load_falls_back_on_corrupt_file(tmp_path):
     p = tmp_path / "settings.json"
     p.write_text("{ 这不是合法 JSON", encoding="utf-8")
     assert load_settings(str(p)) == DEFAULT_SETTINGS
+
+
+def test_load_falls_back_on_non_utf8_file(tmp_path):
+    """文件含非 UTF-8 字节（手改出错）时回退默认值，不抛异常"""
+    p = tmp_path / "settings.json"
+    p.write_bytes(b"\xff\xfe\x00 invalid")
+    assert load_settings(str(p)) == DEFAULT_SETTINGS

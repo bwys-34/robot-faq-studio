@@ -36,7 +36,8 @@ def load_settings(path: str = str(SETTINGS_PATH)) -> dict:
         for key in settings:
             if key in data:
                 settings[key] = data[key]
-    except (json.JSONDecodeError, OSError):
+    # ValueError 同时覆盖 json.JSONDecodeError（非法 JSON）和 UnicodeDecodeError（非 UTF-8 字节）
+    except (OSError, ValueError):
         pass  # 文件损坏：回退默认
     return settings
 
