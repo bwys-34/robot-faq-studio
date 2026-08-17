@@ -81,11 +81,17 @@ def insert_faqs(conn, qa_list: list[dict], activity_name: str, activity_id: int 
             (activity_name, qa["question"]),
         ).fetchone()
         if row:
-            # 已存在 → 更新答案和时间
-            conn.execute(
-                "UPDATE faqs SET answer=?, updated_at=? WHERE id=?",
-                (qa["answer"], now, row[0]),
-            )
+            # 已存在 → 更新答案、时间；传入 activity_id 时一并回填（兼容一期旧数据）
+            if activity_id is not None:
+                conn.execute(
+                    "UPDATE faqs SET answer=?, activity_id=?, updated_at=? WHERE id=?",
+                    (qa["answer"], activity_id, now, row[0]),
+                )
+            else:
+                conn.execute(
+                    "UPDATE faqs SET answer=?, updated_at=? WHERE id=?",
+                    (qa["answer"], now, row[0]),
+                )
         else:
             # 不存在 → 插入新行（含 activity_id）
             conn.execute(

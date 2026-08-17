@@ -77,6 +77,29 @@ def test_save_activity_same_name_updates_in_place():
     assert faqs[0]["answer"] == "A2"
 
 
+def test_resave_backfills_activity_id_on_legacy_rows():
+    """一期旧数据（activity_id 为 NULL）在重存同名活动时回填 activity_id"""
+    conn = get_connection(":memory:")
+    qa = [{"question": "Q1", "answer": "A1"}]
+    # 1. 模拟一期旧数据：不带 activity_id 写入 → 行存在但 activity_id 为 NULL
+    insert_faqs(conn, qa, "活动X")
+    legacy = conn.execute(
+        "SELECT activity_id FROM faqs WHERE activity_name=?", ("活动X",)
+    ).fetchone()
+    assert legacy is not None
+    assert legacy[0] is None
+    # 2. 同名活动保存（带 activity_id）→ 应回填而不是只覆盖答案
+    aid = save_activity(conn, "活动X", "活动原文", "灵犀X2", "快照", qa)
+    # 3. 断言：该作品名下能查到这条问答、计数为 1、activity_id 已回填
+    faqs = list_faqs_by_activity(conn, aid)
+    assert len(faqs) == 1
+    assert faqs[0]["question"] == "Q1"
+    assert faqs[0]["activity_id"] == aid
+    acts = list_activities(conn)
+    assert len(acts) == 1
+    assert acts[0]["faq_count"] == 1
+
+
 def test_list_faqs_by_activity_only_returns_that_activity():
     """按 activity_id 只查回该作品的问答，且带 activity_id 字段"""
     conn = get_connection(":memory:")
