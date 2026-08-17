@@ -6,13 +6,29 @@
 ## 功能流程
 
 ```
-客户内容 → 人设配置 → 大模型生成FAQ初稿 → 人工校对/按意见重写 → 存库 → 导出Excel
+客户内容 → 人设配置 → 生成FAQ初稿 → 校对/重写 → 存库 → 历史作品 → 导出Excel
 ```
 
 ## 界面
 
 - 深色工具型布局：顶部导航 / 左侧配置 / 中央分步卡片 / 右侧效果预览 / 底部状态栏
+- 顶部三个标签页：**FAQ 生成 / 人设库 / 历史作品**，点标签即可切换
 - 按意见重写某一条：在"保存与导出"卡片里选择一条问答，点预设意见标签或输入自己的意见，点"按意见重新生成"即可只重写该条（默认只改答案，勾选"连问题一起改"可连问题一起改）
+
+## 人设库
+
+可新建 / 编辑 / 删除多套机器人人设；生成 FAQ 前从人设库选用一套，也支持直接手动编辑。
+首次启动自动带上默认人设「灵犀X2」，无需手工配置即可跑通全流程。
+
+## 历史作品
+
+保存 FAQ 时连同活动原文、所选人设和问答一起存为一件作品（同名活动覆盖更新）。
+可随时打开作品继续编辑 / 重新生成 / 导出 Excel；删除需二次确认，并级联删除其名下问答。
+
+## 配置持久化
+
+LLM 配置（Provider、模型、Base URL、温度、最大 Token、自定义系统提示词）可保存到 `data/settings.json`，
+下次启动自动恢复；API Key 永不落盘，仍从 `.env` 读取或侧边栏手动填写。
 
 ## 快速开始
 
@@ -44,11 +60,12 @@ python -m streamlit run app.py
 
 | 文件 | 职责 |
 |---|---|
-| app.py | Streamlit 界面（四步流程） |
-| src/persona.py | 人设文件读取 |
+| app.py | Streamlit 界面（FAQ生成 / 人设库 / 历史作品 三页签） |
+| src/persona.py | 人设文件读取 + 首次启动 seed 默认人设 |
+| src/settings.py | LLM 配置持久化（settings.json） |
 | src/llm_client.py | LLM 客户端（多 Provider/Mock） |
 | src/generator.py | 提示词构建 + 回答解析 |
-| src/storage.py | SQLite 增删改查 |
+| src/storage.py | SQLite 增删改查（问答 / 人设库 / 历史作品） |
 | src/exporter.py | 导出平台格式 Excel |
 | personas/default.md | 灵犀X2 默认人设 |
 
