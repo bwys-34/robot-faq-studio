@@ -22,8 +22,9 @@ from src.llm_client import PROVIDER_PRESETS, create_client
 from src.persona import get_default_persona, seed_personas
 from src.settings import SETTINGS_PATH, load_settings, save_settings
 from src.storage import (
-    delete_faq, delete_persona, get_connection, insert_faqs,
-    insert_persona, list_faqs, list_personas, update_persona,
+    delete_activity, delete_faq, delete_persona, get_connection,
+    insert_persona, list_activities, list_faqs, list_faqs_by_activity,
+    list_personas, save_activity, update_persona,
 )
 
 st.set_page_config(page_title="机器人活动 FAQ 问答工坊", layout="wide")
@@ -336,9 +337,13 @@ if page == "faq":
                         st.warning("请填写活动名称")
                     else:
                         try:
-                            n = insert_faqs(conn, st.session_state["qa_list"], activity_name.strip())
+                            # 保存完整作品：活动原文 + 人设快照 + 问答（同名活动覆盖更新）
+                            save_activity(
+                                conn, activity_name.strip(), activity_content,
+                                persona_text, persona_text, st.session_state["qa_list"],
+                            )
                             st.session_state["last_save_time"] = "刚刚"
-                            st.success(f"已保存 {n} 条问答到数据库")
+                            st.success(f"已保存 {len(st.session_state['qa_list'])} 条问答到数据库")
                         except Exception as e:
                             st.error(f"保存失败：{type(e).__name__}: {e}")
             with exp_c2:
@@ -459,7 +464,57 @@ elif page == "personas":
                 st.rerun()
 
 elif page == "history":
-    st.info("🗂️ 历史作品建设中（下一步实现）")
+    st.markdown("#### 🗂️ 历史作品")
+    kw = st.text_input("按活动名筛选（留空显示全部）")
+    _acts = list_activities(conn, kw.strip() if kw.strip() else None)
+    if not _acts:
+        st.info("暂无作品。先到「FAQ 生成」页生成并保存一个活动吧。")
+    for _a in _acts:
+        with st.container(border=True):
+            st.markdown(
+                f"**📁 {escape(_a['name'])}** · {_a['faq_count']} 条 · 更新于 {_a['updated_at'][:10]}"
+            )
+            hc1, hc2, hc3 = st.columns(3)
+            if hc1.button("打开", key=f"open_{_a['id']}"):
+                _faqs = list_faqs_by_activity(conn, _a["id"])
+                st.session_state["activity_content"] = _a["content"]
+                st.session_state["persona_text"] = _a["persona_snapshot"]
+                st.session_state["persona_selector"] = "（手动编辑）"
+                st.session_state["qa_list"] = [
+                    {"question": _f["question"], "answer": _f["answer"]} for _f in _faqs
+                ]
+                st.session_state["activity_name"] = _a["name"]
+                st.session_state["page_request"] = "faq"   # 适配：用 page_request，勿直接写 page
+                st.rerun()
+            if hc2.button("导出 Excel", key=f"exp_{_a['id']}"):
+                _faqs = list_faqs_by_activity(conn, _a["id"])
+                with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as _f:
+                    _out = _f.name
+                export_to_excel(_faqs, _out)
+                with open(_out, "rb") as _f:
+                    st.download_button(
+                        "📥 下载 Excel", _f.read(),
+                        file_name=f"{_a['name']}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    )
+                Path(_out).unlink(missing_ok=True)
+            if hc3.button("删除", key=f"del_{_a['id']}"):
+                st.session_state["confirm_del_activity"] = _a["id"]
+                st.rerun()
+    # 删除二次确认
+    _cid = st.session_state.get("confirm_del_activity")
+    if _cid:
+        st.warning("确定删除这个作品？它名下的所有问答会一并删除，且不可恢复。")
+        cc1, cc2 = st.columns(2)
+        with cc1:
+            if st.button("✅ 确认删除", key="confirm_del_activity_yes"):
+                delete_activity(conn, _cid)
+                st.session_state.pop("confirm_del_activity", None)
+                st.rerun()
+        with cc2:
+            if st.button("取消", key="confirm_del_activity_no"):
+                st.session_state.pop("confirm_del_activity", None)
+                st.rerun()
 
 # ==================== 底部状态栏（三个页面共用） ====================
 qa_list_all = st.session_state.get("qa_list", [])
