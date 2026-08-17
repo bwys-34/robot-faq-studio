@@ -21,7 +21,10 @@ from src.generator import generate_faq, rewrite_qa
 from src.llm_client import PROVIDER_PRESETS, create_client
 from src.persona import get_default_persona, seed_personas
 from src.settings import SETTINGS_PATH, load_settings, save_settings
-from src.storage import get_connection, insert_faqs, list_faqs, delete_faq
+from src.storage import (
+    delete_faq, delete_persona, get_connection, insert_faqs,
+    insert_persona, list_faqs, list_personas, update_persona,
+)
 
 st.set_page_config(page_title="机器人活动 FAQ 问答工坊", layout="wide")
 
@@ -87,6 +90,11 @@ st.markdown("""
   <span class="avatar">郑</span>
 </div>
 """, unsafe_allow_html=True)
+
+# 跨页跳转请求：需在 page radio 实例化之前消费，否则 Streamlit 会拒绝修改已实例化的控件值
+_pending_page = st.session_state.pop("page_request", None)
+if _pending_page:
+    st.session_state["page"] = _pending_page
 
 # 页面切换（三个标签页）
 page = st.radio(
@@ -217,6 +225,20 @@ if page == "faq":
         # ② 人设卡片
         with st.container(border=True):
             st.markdown("#### ② 机器人人设")
+            # 从人设库选用：选中后覆盖人设文本区，并把下拉重置回“手动编辑”，避免反复覆盖手动修改。
+            # 注意：消费/重置必须发生在 selectbox 实例化之前，否则 Streamlit 会拒绝修改已实例化的控件值
+            _personas = list_personas(conn)
+            _pname = st.session_state.get("persona_selector")
+            if _pname and _pname != "（手动编辑）":
+                for _p in _personas:
+                    if _p["name"] == _pname:
+                        st.session_state["persona_text"] = _p["content"]
+                st.session_state["persona_selector"] = "（手动编辑）"
+            st.selectbox(
+                "从人设库选用（选中后覆盖下方内容）",
+                ["（手动编辑）"] + [p["name"] for p in _personas],
+                key="persona_selector",
+            )
             # “恢复默认”请求需在 text_area 创建前写入 session_state，否则 Streamlit 会拒绝修改已实例化的控件值
             if st.session_state.pop("persona_reset", False):
                 st.session_state["persona_text"] = get_default_persona()
@@ -369,7 +391,72 @@ if page == "faq":
             st.info("暂无匹配的问答记录")
 
 elif page == "personas":
-    st.info("🤖 人设库建设中（下一步实现）")
+    st.markdown("#### 🤖 人设库")
+    # 新建人设
+    with st.form("new_persona_form"):
+        st.markdown("**新建人设**")
+        np_name = st.text_input("名字")
+        np_content = st.text_area("人设内容", height=140)
+        if st.form_submit_button("💾 保存人设"):
+            if not np_name.strip() or not np_content.strip():
+                st.warning("名字和内容都不能为空")
+            elif not insert_persona(conn, np_name.strip(), np_content.strip()):
+                st.error(f"人设「{np_name.strip()}」已存在")
+            else:
+                st.success(f"已保存人设：{np_name.strip()}")
+                st.rerun()
+    st.markdown("---")
+    st.markdown("**现有的人设**")
+    _personas = list_personas(conn)
+    if not _personas:
+        st.caption("人设库为空（正常情况下首次启动会自动 seed 默认人设）")
+    for _p in _personas:
+        with st.container(border=True):
+            c1, c2, c3, c4 = st.columns([3, 1, 1, 1])
+            c1.markdown(f"**{escape(_p['name'])}**\n\n{escape(_p['content'][:60])}…")
+            if c2.button("设为当前", key=f"use_{_p['id']}"):
+                st.session_state["persona_text"] = _p["content"]
+                st.session_state["persona_selector"] = "（手动编辑）"
+                st.session_state["page_request"] = "faq"
+                st.rerun()
+            if c3.button("编辑", key=f"edit_{_p['id']}"):
+                st.session_state["edit_pid"] = _p["id"]
+                st.session_state["edit_name"] = _p["name"]
+                st.session_state["edit_content"] = _p["content"]
+                st.rerun()
+            if c4.button("删除", key=f"delp_{_p['id']}"):
+                st.session_state["confirm_del_persona"] = _p["id"]
+                st.rerun()
+    # 编辑表单（点了编辑才显示）
+    if st.session_state.get("edit_pid"):
+        with st.form("edit_persona_form"):
+            st.markdown("**编辑人设**")
+            ep_name = st.text_input("名字", st.session_state["edit_name"])
+            ep_content = st.text_area("人设内容", st.session_state["edit_content"], height=140)
+            if st.form_submit_button("💾 保存修改"):
+                ok = update_persona(
+                    conn, st.session_state["edit_pid"], ep_name.strip(), ep_content.strip(),
+                )
+                if not ok:
+                    st.error("新名字已存在")
+                else:
+                    for _k in ["edit_pid", "edit_name", "edit_content"]:
+                        st.session_state.pop(_k, None)
+                    st.rerun()
+    # 删除二次确认
+    _cid = st.session_state.get("confirm_del_persona")
+    if _cid:
+        st.warning("确定删除这个人设？历史作品里保存的人设快照不受影响。")
+        cc1, cc2 = st.columns(2)
+        with cc1:
+            if st.button("✅ 确认删除", key="confirm_del_persona_yes"):
+                delete_persona(conn, _cid)
+                st.session_state.pop("confirm_del_persona", None)
+                st.rerun()
+        with cc2:
+            if st.button("取消", key="confirm_del_persona_no"):
+                st.session_state.pop("confirm_del_persona", None)
+                st.rerun()
 
 elif page == "history":
     st.info("🗂️ 历史作品建设中（下一步实现）")
