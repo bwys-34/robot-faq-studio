@@ -348,6 +348,7 @@ if page == "faq":
                             st.error(f"保存失败：{type(e).__name__}: {e}")
             with exp_c2:
                 if "qa_list" in st.session_state and st.session_state["qa_list"]:
+                    out = None
                     try:
                         with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as f:
                             out = f.name
@@ -359,9 +360,11 @@ if page == "faq":
                                 file_name="FAQ导入模板.xlsx",
                                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                             )
-                        Path(out).unlink(missing_ok=True)
                     except Exception as e:
                         st.error(f"导出失败：{type(e).__name__}: {e}")
+                    finally:
+                        if out:
+                            Path(out).unlink(missing_ok=True)
 
     # 右侧：效果预览栏
     with col_preview:
@@ -488,16 +491,22 @@ elif page == "history":
                 st.rerun()
             if hc2.button("导出 Excel", key=f"exp_{_a['id']}"):
                 _faqs = list_faqs_by_activity(conn, _a["id"])
-                with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as _f:
-                    _out = _f.name
-                export_to_excel(_faqs, _out)
-                with open(_out, "rb") as _f:
-                    st.download_button(
-                        "📥 下载 Excel", _f.read(),
-                        file_name=f"{_a['name']}.xlsx",
-                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    )
-                Path(_out).unlink(missing_ok=True)
+                _out = None
+                try:
+                    with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as _f:
+                        _out = _f.name
+                    export_to_excel(_faqs, _out)
+                    with open(_out, "rb") as _f:
+                        st.download_button(
+                            "📥 下载 Excel", _f.read(),
+                            file_name=f"{_a['name']}.xlsx",
+                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        )
+                except Exception as _e:
+                    st.error(f"导出失败：{type(_e).__name__}: {_e}")
+                finally:
+                    if _out:
+                        Path(_out).unlink(missing_ok=True)
             if hc3.button("删除", key=f"del_{_a['id']}"):
                 st.session_state["confirm_del_activity"] = _a["id"]
                 st.rerun()
