@@ -111,8 +111,8 @@ page = st.radio(
 with st.sidebar:
     st.markdown("### ⚙️ LLM 配置")
 
-    # 启动时从 settings.json 恢复配置（仅首次加载生效，之后用户改动优先），并校验 provider/model
-    _saved = load_settings()
+    # 启动时从 settings.json 恢复配置（仅首次加载生效，之后用户改动优先）；无配置文件则保持 .env / 默认
+    _saved = load_settings() if SETTINGS_PATH.exists() else {}
     _models = PROVIDER_PRESETS.get(_saved.get("provider"), {}).get("models", [])
     if "cfg_provider" not in st.session_state and _saved.get("provider") in PROVIDER_PRESETS:
         st.session_state["cfg_provider"] = _saved["provider"]
